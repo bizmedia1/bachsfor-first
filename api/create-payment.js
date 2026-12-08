@@ -5,7 +5,27 @@ const bachs = new Bachs({
   apiKey: process.env.BACHS_API_KEY
 });
 
+const ALLOWED_ORIGIN = "*";
+
+function setCors(res) {
+  res.setHeader("Access-Control-Allow-Origin", ALLOWED_ORIGIN);
+  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization"
+  );
+  res.setHeader("Access-Control-Max-Age", "86400");
+  res.setHeader("Vary", "Origin");
+}
+
 module.exports = async (req, res) => {
+  setCors(res);
+
+  // Handle browser preflight requests
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
+
   if (req.method !== "POST") {
     return res.status(405).json({
       success: false,
@@ -35,14 +55,13 @@ module.exports = async (req, res) => {
     }
 
     if (
-      !reference ||
-      typeof reference !== "string" ||
-      reference.length > 128 ||
-      !/^[a-zA-Z0-9_-]+$/.test(reference)
+      !name ||
+      typeof name !== "string" ||
+      name.trim().split(/\s+/).length < 2
     ) {
       return res.status(400).json({
         success: false,
-        message: "A valid unique payment reference is required"
+        message: "A valid full name is required"
       });
     }
 
@@ -57,6 +76,18 @@ module.exports = async (req, res) => {
       });
     }
 
+    if (
+      !reference ||
+      typeof reference !== "string" ||
+      reference.length > 128 ||
+      !/^[a-zA-Z0-9_-]+$/.test(reference)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid unique payment reference is required"
+      });
+    }
+
     const amountString = numericAmount.toFixed(2);
 
     const checkout = await bachs.checkoutSessions.create(
@@ -67,8 +98,8 @@ module.exports = async (req, res) => {
         },
 
         customer: {
-          email,
-          ...(name ? { name } : {})
+          email: email.trim(),
+          name: name.trim()
         },
 
         reference,
@@ -93,13 +124,12 @@ module.exports = async (req, res) => {
 
   } catch (error) {
     console.error("Bachs checkout error:", {
+      message: error.message,
       statusCode: error.statusCode,
       errorCode: error.errorCode
     });
 
-    return res.status(
-      error.statusCode || 500
-    ).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
       message: "Payment initialization failed",
       error: error.errorCode || "INTERNAL_ERROR"
