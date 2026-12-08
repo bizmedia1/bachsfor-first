@@ -1,20 +1,15 @@
 
-const crypto = require("crypto");
+const { Bachs } = require("@bachs/sdk");
+
+const bachs = new Bachs({
+  apiKey: process.env.BACHS_API_KEY
+});
 
 module.exports = async (req, res) => {
   if (req.method !== "POST") {
     return res.status(405).json({
       success: false,
       message: "Method not allowed"
-    });
-  }
-
-  const apiKey = process.env.BACHS_API_KEY;
-
-  if (!apiKey) {
-    return res.status(500).json({
-      success: false,
-      message: "Bachs API key is not configured"
     });
   }
 
@@ -40,132 +35,74 @@ module.exports = async (req, res) => {
     }
 
     if (
-      email &&
+      !reference ||
+      typeof reference !== "string" ||
+      reference.length > 128 ||
+      !/^[a-zA-Z0-9_-]+$/.test(reference)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "A valid unique payment reference is required"
+      });
+    }
+
+    if (
+      !email ||
+      typeof email !== "string" ||
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
     ) {
       return res.status(400).json({
         success: false,
-        message: "Invalid email address"
+        message: "A valid email address is required"
       });
     }
-
-    const paymentReference =
-      reference ||
-      `BACHS_${crypto.randomUUID()}`;
 
     const amountString = numericAmount.toFixed(2);
 
-    const baseUrl = apiKey.startsWith("sk_sandbox_")
-      ? "https://sandbox-api.bachs.io"
-      : "https://api.bachs.io";
-
-    const headers = {
-      "Authorization": `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-      "Accept": "application/json"
-    };
-
-    // STEP 1: Create one-time product
-
-    const productResponse = await fetch(
-      `${baseUrl}/v1/products`,
+    const checkout = await bachs.checkoutSessions.create(
       {
-        method: "POST",
-        headers: {
-          ...headers,
-          "Idempotency-Key": `product-${paymentReference}`
+        pricing: {
+          currency: "NGN",
+          amount: amountString
         },
-        body: JSON.stringify({
-          name: "Bachs Payment",
-          description: `Payment reference: ${paymentReference}`,
-          price: {
-            currency: "NGN",
-            amount: amountString
-          },
-          metadata: {
-            payment_reference: paymentReference
-          }
-        })
+
+        customer: {
+          email,
+          ...(name ? { name } : {})
+        },
+
+        reference,
+
+        success_url:
+          "https://bachsfor-first.vercel.app/"
+      },
+      {
+        idempotencyKey: `checkout-${reference}`
       }
     );
-
-    const product = await productResponse.json();
-
-    if (!productResponse.ok) {
-      console.error("Bachs product error:", product);
-
-      return res.status(productResponse.status).json({
-        success: false,
-        message: "Could not create payment product",
-        error: product.detail || product.message || "Bachs API error"
-      });
-    }
-
-    // STEP 2: Create checkout session
-
-    const checkoutPayload = {
-      product_cart: [
-        {
-          product_id: product.id
-        }
-      ],
-      payment_method_types: [
-        "NGN_BANK_TRANSFER",
-        "NGN_CARD"
-      ],
-      success_url: "https://bachsfor-first.vercel.app",
-      reference: paymentReference,
-      expires_in_minutes: 60
-    };
-
-    if (email) {
-      checkoutPayload.customer = {
-        email,
-        ...(name ? { name } : {})
-      };
-    }
-
-    const checkoutResponse = await fetch(
-      `${baseUrl}/v1/checkout-sessions`,
-      {
-        method: "POST",
-        headers: {
-          ...headers,
-          "Idempotency-Key": `checkout-${paymentReference}`
-        },
-        body: JSON.stringify(checkoutPayload)
-      }
-    );
-
-    const checkout = await checkoutResponse.json();
-
-    if (!checkoutResponse.ok) {
-      console.error("Bachs checkout error:", checkout);
-
-      return res.status(checkoutResponse.status).json({
-        success: false,
-        message: "Could not initialize checkout",
-        error: checkout.detail || checkout.message || "Bachs API error"
-      });
-    }
 
     return res.status(200).json({
       success: true,
       gateway: "Bachs",
-      reference: paymentReference,
+      reference,
       checkout_id: checkout.checkout_id,
       checkout_url: checkout.checkout_url,
       amount: amountString,
-      currency: "NGN",
-      status: checkout.status
+      currency: "NGN"
     });
 
   } catch (error) {
-    console.error("Bachs initialization error:", error);
+    console.error("Bachs checkout error:", {
+      statusCode: error.statusCode,
+      errorCode: error.errorCode
+    });
 
-    return res.status(500).json({
+    return res.status(
+      error.statusCode || 500
+    ).json({
       success: false,
-      message: "Payment initialization failed"
+      message: "Payment initialization failed",
+      error: error.errorCode || "INTERNAL_ERROR"
     });
   }
 };
